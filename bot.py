@@ -11,8 +11,9 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from core.extractor import extract_all, extract_script_direct, extract_lore_from_existing_chat
 
 # ================= НАСТРОЙКИ =================
-BOT_TOKEN = "ВСТАВЬ_СЮДА_ТОКЕН_ОТ_BOTFATHER"
-ADMIN_ID = 123456789  # ВСТАВЬ СЮДА СВОЙ ID ИЗ @userinfobot
+# Берем токен и ID из переменных окружения Render
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 BASE_PATH = os.path.dirname(os.path.abspath(__file__))
 # =============================================
 
