@@ -1,6 +1,7 @@
 import os, re, json, glob, requests, time
 import io, struct, zlib, base64
 import uuid
+from curl_cffi import requests as cffi_requests
 
 try:
     from PIL import Image
@@ -102,7 +103,7 @@ def _split_prompt(content):
 
 
 def _fetch_public_card(char_id, headers):
-    r = requests.get(f"https://janitorai.com/hampter/characters/{char_id}", headers=headers)
+    r = cffi_requests.get(f"https://janitorai.com/hampter/characters/{char_id}", headers=headers, impersonate="chrome")
     if r.status_code != 200:
         return None, f"Ошибка API (код {r.status_code})."
 
@@ -143,7 +144,7 @@ def _fetch_private_card(char_id, headers, base_path):
     headers['Content-Type'] = 'application/json'
     headers['Referer'] = f'https://janitorai.com/characters/{char_id}'
     
-    r_create = requests.post("https://janitorai.com/hampter/chats", headers=headers, json={"character_id": char_id})
+        r_create = cffi_requests.post("https://janitorai.com/hampter/chats", headers=headers, json={"character_id": char_id}, impersonate="chrome")
     if r_create.status_code not in (200, 201):
         return None, f"Ошибка создания чата (код {r_create.status_code})."
     
@@ -152,7 +153,7 @@ def _fetch_private_card(char_id, headers, base_path):
     chat_id = data_create.get("id")
 
     headers['Referer'] = f'https://janitorai.com/chats/{chat_id}'
-    r_fetch = requests.get(f"https://janitorai.com/hampter/chats/{chat_id}", headers=headers)
+    r_fetch = cffi_requests.get(f"https://janitorai.com/hampter/chats/{chat_id}", headers=headers, impersonate="chrome")
     if r_fetch.status_code != 200:
         return None, f"Ошибка получения чата (код {r_fetch.status_code})."
     
@@ -202,7 +203,7 @@ def _fetch_private_card(char_id, headers, base_path):
         "userConfig": {"api": "openai", "open_ai_mode": "proxy", "open_ai_reverse_proxy": "https://example.invalid", "reverseProxyKey": "extract", "openAiModel": "gpt-4"}
     }
 
-    r_gen = requests.post("https://janitorai.com/generateAlpha", headers=headers, json=payload, timeout=300)
+    r_gen = cffi_requests.post("https://janitorai.com/generateAlpha", headers=headers, json=payload, timeout=300, impersonate="chrome")
     if r_gen.status_code != 200: return None, f"Ошибка generateAlpha (код {r_gen.status_code})."
     
     gen_data = _safe_json(r_gen, "generateAlpha (карточка)")
@@ -260,7 +261,7 @@ def _download_public_lore(script_ids, headers, out_dir, char_name, script_detail
             sh.update({'Origin': 'https://janitorai.com', 'Referer': 'https://janitorai.com/'})
             
             script_data = None
-            r_script = requests.get(f"https://janitorai.com/hampter/script/{sid}", headers=sh)
+            r_script = cffi_requests.get(f"https://janitorai.com/hampter/script/{sid}", headers=sh, impersonate="chrome")
             if r_script.status_code == 200:
                 script_data = _safe_json(r_script, f"Скачивание скрипта {sid}")
             
@@ -380,7 +381,7 @@ def _download_private_lore(char_id, headers, trigger_words, lorebook_keys, out_d
     if existing_chat_id:
         chat_id = existing_chat_id
     else:
-        r_create = requests.post("https://janitorai.com/hampter/chats", headers=headers, json={"character_id": char_id})
+        r_create = cffi_requests.post("https://janitorai.com/hampter/chats", headers=headers, json={"character_id": char_id}, impersonate="chrome")
         if r_create.status_code not in (200, 201): return 0, f"Ошибка создания чата (код {r_create.status_code})."
         data_create = _safe_json(r_create, "Создание чата (лор)")
         if not data_create: return 0, "Ошибка парсинга при создании чата (лор)."
@@ -398,13 +399,13 @@ def _download_private_lore(char_id, headers, trigger_words, lorebook_keys, out_d
         return 0, "Нет ключей для отправки."
 
     msg_payload = {"message": key_msg, "chat_id": chat_id, "is_bot": False, "is_main": True}
-    r_msg = requests.post(f"https://janitorai.com/hampter/chats/{chat_id}/messages", headers=headers, json=msg_payload)
+    r_msg = cffi_requests.post(f"https://janitorai.com/hampter/chats/{chat_id}/messages", headers=headers, json=msg_payload, impersonate="chrome")
     if r_msg.status_code not in (200, 201):
         print(f"[!] Не удалось отправить сообщение (код {r_msg.status_code}).")
     else:
         time.sleep(3)
 
-    r_fetch = requests.get(f"https://janitorai.com/hampter/chats/{chat_id}", headers=headers)
+    r_fetch = cffi_requests.get(f"https://janitorai.com/hampter/chats/{chat_id}", headers=headers, impersonate="chrome")
     if r_fetch.status_code != 200: return 0, f"Ошибка получения чата (код {r_fetch.status_code})."
     full_chat = _safe_json(r_fetch, "Получение истории чата (лор)")
     if not full_chat: return 0, "Ошибка парсинга истории чата (лор)."
@@ -423,7 +424,7 @@ def _download_private_lore(char_id, headers, trigger_words, lorebook_keys, out_d
         "shortResponses": True
     }
 
-    r_gen = requests.post("https://janitorai.com/generateAlpha", headers=headers, json=payload, timeout=300)
+    r_gen = cffi_requests.post("https://janitorai.com/generateAlpha", headers=headers, json=payload, timeout=300, impersonate="chrome")
     if r_gen.status_code != 200: return 0, f"Ошибка generateAlpha (код {r_gen.status_code})."
     
     gen_data = _safe_json(r_gen, "generateAlpha (лор)")
@@ -485,7 +486,7 @@ def extract_all(input_id, base_path, custom_token=None, card_mode='public', lore
         existing_chat_id = input_id
         headers['Content-Type'] = 'application/json'
         headers['Referer'] = f'https://janitorai.com/chats/{input_id}'
-        r_chat = requests.get(f"https://janitorai.com/hampter/chats/{input_id}", headers=headers)
+        r_chat = cffi_requests.get(f"https://janitorai.com/hampter/chats/{input_id}", headers=headers, impersonate="chrome")
         if r_chat.status_code != 200: return f"Ошибка получения чата (код {r_chat.status_code})."
         chat_data = _safe_json(r_chat, "Получение чата по ссылке")
         if not chat_data: return "Ошибка парсинга чата по ссылке."
@@ -643,7 +644,7 @@ def extract_script_direct(script_id, base_path, custom_token=None):
     sh = headers.copy()
     sh.update({'Origin': 'https://janitorai.com', 'Referer': 'https://janitorai.com/'})
     try:
-        r_script = requests.get(f"https://janitorai.com/hampter/script/{script_id}", headers=sh)
+        r_script = cffi_requests.get(f"https://janitorai.com/hampter/script/{script_id}", headers=sh, impersonate="chrome")
         if r_script.status_code == 200:
             script_data = _safe_json(r_script, "Получение имени скрипта")
             if script_data:
@@ -713,7 +714,7 @@ def extract_lore_from_existing_chat(chat_id, base_path, custom_token=None):
     print(f"\n--- ИЗВЛЕЧЕНИЕ ЛОРА ИЗ ЧАТА: {chat_id} ---")
     headers['Referer'] = f'https://janitorai.com/chats/{chat_id}'
     
-    r_fetch = requests.get(f"https://janitorai.com/hampter/chats/{chat_id}", headers=headers)
+    r_fetch = cffi_requests.get(f"https://janitorai.com/hampter/chats/{chat_id}", headers=headers, impersonate="chrome")
     if r_fetch.status_code != 200: return f"Ошибка получения чата (код {r_fetch.status_code})."
     full_chat = _safe_json(r_fetch, "Получение истории чата")
     if not full_chat: return "Ошибка парсинга истории чата."
@@ -784,7 +785,7 @@ def extract_lore_from_existing_chat(chat_id, base_path, custom_token=None):
         "shortResponses": True
     }
 
-    r_gen = requests.post("https://janitorai.com/generateAlpha", headers=headers, json=payload, timeout=300)
+    r_gen = cffi_requests.post("https://janitorai.com/generateAlpha", headers=headers, json=payload, timeout=300, impersonate="chrome")
     if r_gen.status_code != 200:
         print(f"[!] ОШИБКА ОТ СЕРВЕРА: {r_gen.text}")
         return f"Ошибка generateAlpha (код {r_gen.status_code}).\nТекст: {r_gen.text[:200]}"
