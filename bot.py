@@ -15,10 +15,8 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 BASE_PATH = os.path.dirname(os.path.abspath(__file__))
 # =============================================
 
-# Хранилище токенов пользователей (в памяти)
-# ВНИМАНИЕ: При перезагрузке сервера Render они слетят!
 USER_TOKENS = {}
-user_states = {}
+user_states = {} # Хранит состояния ожидания ввода (ключи, API)
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
@@ -40,22 +38,7 @@ async def cmd_start(message: types.Message):
         "👋 Привет! Я бот для скачивания карточек и лорбуков с JanitorAI.\n\n"
         "🔑 **Шаг 1:** Отправь мне свой токен командой:\n"
         "`/token твой_токен_от_janitor`\n\n"
-        "🔗 **Шаг 2:** Просто кинь мне ссылку на бота, лорбук или чат!\n\n"
-        "❓ Если не знаешь, где взять токен, напиши `/help`."
-    )
-
-@dp.message(Command("help"))
-async def cmd_help(message: types.Message):
-    await message.answer(
-        "🔍 **Как получить токен JanitorAI:**\n"
-        "1. Зайди на janitorai.com с компьютера.\n"
-        "2. Нажми `F12` (откроются инструменты разработчика).\n"
-        "3. Перейди во вкладку `Network` (Сеть), выбери `Fetch/XHR` и обнови страницу (F5).\n"
-        "4. Кликни на любой запрос (например, `auth` или `profiles`).\n"
-        "5. Справа найди раздел `Request Headers` (Заголовки запроса).\n"
-        "6. Найди строку `Authorization: Bearer ...` и скопируй всё, что идет ПОСЛЕ слова `Bearer `.\n"
-        "7. Отправь мне этот длинный текст командой: `/token скопированный_токен`\n\n"
-        "*(Если ты пользуешься моим десктопным приложением, просто нажми там кнопку «Токен из браузера», скопируй его и пришли сюда).*"
+        "🔗 **Шаг 2:** Просто кинь мне ссылку на бота, лорбук или чат!"
     )
 
 @dp.message(Command("token"))
@@ -64,8 +47,6 @@ async def cmd_token(message: types.Message):
     if not text:
         await message.answer("❌ Ты не вставила токен. Напиши: `/token eyJhbG...`")
         return
-    
-    # Сохраняем токен конкретно для этого пользователя
     USER_TOKENS[message.from_user.id] = text
     await message.answer("✅ Твой токен сохранен! Теперь можешь кидать ссылки на ботов.")
 
@@ -73,20 +54,19 @@ async def cmd_token(message: types.Message):
 async def handle_url(message: types.Message):
     user_id = message.from_user.id
     if user_id not in USER_TOKENS:
-        await message.answer("⚠️ Сначала отправь мне свой токен командой `/token твой_токен` (или напиши `/help`, чтобы узнать как его получить).")
+        await message.answer("⚠️ Сначала отправь мне свой токен командой `/token твой_токен`")
         return
     if user_id in user_states:
-        await message.answer("⏳ Вы уже скачиваете файл. Подождите.")
+        await message.answer("⏳ Подождите, идет обработка предыдущего запроса.")
         return
 
     url = message.text
-    token = USER_TOKENS[user_id] # Берем токен именно этого пользователя
+    token = USER_TOKENS[user_id]
 
-    # 1. Лорбук по ссылке
     if "/scripts/" in url:
         m = re.search(r'/scripts/([0-9a-fA-F\-]{36})', url)
         if m:
-            user_states[user_id] = True
+            user_states[user_id] = {"action": "busy"}
             msg = await message.answer("⏳ Скачиваю открытый лорбук...")
             try:
                 res = await asyncio.to_thread(extract_script_direct, m.group(1), BASE_PATH, token)
@@ -97,11 +77,10 @@ async def handle_url(message: types.Message):
             finally:
                 del user_states[user_id]
 
-    # 2. Лор из чата
     elif "/chats/" in url:
         m = re.search(r'/chats/(\d+)', url)
         if m:
-            user_states[user_id] = True
+            user_states[user_id] = {"action": "busy"}
             msg = await message.answer("⏳ Вытягиваю лор из чата (около 3 минут)...")
             try:
                 res = await asyncio.to_thread(extract_lore_from_existing_chat, m.group(1), BASE_PATH, token)
@@ -112,7 +91,6 @@ async def handle_url(message: types.Message):
             finally:
                 del user_states[user_id]
 
-    # 3. Карточка персонажа
     else:
         m = re.search(r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})', url)
         if not m:
@@ -131,34 +109,107 @@ async def handle_url(message: types.Message):
 @dp.callback_query(F.data.startswith("mode_"))
 async def handle_mode(callback: types.CallbackQuery):
     user_id = callback.from_user.id
-    if user_id not in USER_TOKENS:
-        await callback.answer("Сначала отправь токен!", show_alert=True)
-        return
-
     data = callback.data.split("_")
     card_mode, lore_mode, char_id = data[1], data[2], data[3]
-    token = USER_TOKENS[user_id]
 
+    # Если нужен закрытый лор, спрашиваем, как его вытягивать
+    if lore_mode == 'private':
+        builder = InlineKeyboardBuilder()
+        builder.button(text="✍️ Ручной ввод", callback_data=f"kw_manual_{card_mode}_{char_id}")
+        builder.button(text="🤖 Авто (NLP)", callback_data=f"kw_nlp_{card_mode}_{char_id}")
+        builder.button(text="🧠 Через LLM (API)", callback_data=f"kw_llm_{card_mode}_{char_id}")
+        builder.adjust(1)
+        
+        await callback.message.edit_text(
+            "🔑 **Как будем выбивать закрытый лор?**\n"
+            "• **Ручной** — ты сама напишешь ключи.\n"
+            "• **Авто** — нейросеть сама придумает слова.\n"
+            "• **LLM** — разобьет лор на куски через API.", 
+            reply_markup=builder.as_markup()
+        )
+    else:
+        # Для открытого лора запускаем сразу
+        await run_extraction(callback.message, user_id, char_id, card_mode, lore_mode, 'nlp', '', None)
+
+# Обработка выбора ключей
+@dp.callback_query(F.data.startswith("kw_"))
+async def handle_kw_choice(callback: types.CallbackQuery):
+    user_id = callback.from_user.id
+    data = callback.data.split("_")
+    method, card_mode, char_id = data[1], data[2], data[3]
+
+    if method == 'nlp':
+        # Запускаем сразу с NLP
+        await run_extraction(callback.message, user_id, char_id, card_mode, 'private', 'nlp', '', None)
+
+    elif method == 'manual':
+        user_states[user_id] = {"action": "waiting_kw", "char_id": char_id, "card_mode": card_mode}
+        await callback.message.edit_text("✍️ **Отправь мне ключевые слова через запятую**\n(Например: `Lyle, Vanessa, Boston`)\n\nЖду твое сообщение...")
+
+    elif method == 'llm':
+        user_states[user_id] = {"action": "waiting_llm", "char_id": char_id, "card_mode": card_mode}
+        await callback.message.edit_text(
+            "🧠 **Отправь настройки API в формате:**\n"
+            "`URL, API_KEY, MODEL`\n\n"
+            "Пример: `https://api.openai.com/v1, sk-xxxx, gpt-4o-mini`\n\nЖду твое сообщение..."
+        )
+
+# Ловим текстовые сообщения (для ввода ключей или API)
+@dp.message(F.text & ~F.text.contains("janitorai.com"))
+async def handle_text_input(message: types.Message):
+    user_id = message.from_user.id
+    if user_id not in user_states:
+        return # Если ничего не ждем, игнорируем
+
+    state = user_states[user_id]
+    token = USER_TOKENS.get(user_id)
+
+    if state["action"] == "waiting_kw":
+        manual_kw = message.text.strip()
+        char_id = state["char_id"]
+        card_mode = state["card_mode"]
+        await message.answer(f"✅ Принято! Начинаю выбивать лор по словам: {manual_kw}")
+        await run_extraction(message, user_id, char_id, card_mode, 'private', 'manual', manual_kw, None)
+
+    elif state["action"] == "waiting_llm":
+        try:
+            parts = [p.strip() for p in message.text.split(",")]
+            if len(parts) != 3: raise ValueError("Нужно 3 параметра")
+            endpoint, api_key, model = parts
+            llm_config = {"endpoint": endpoint, "api_key": api_key, "model": model}
+            
+            char_id = state["char_id"]
+            card_mode = state["card_mode"]
+            await message.answer("✅ API принято! Начинаю выбивать и разбивать лор...")
+            await run_extraction(message, user_id, char_id, card_mode, 'private', 'llm', '', llm_config)
+        except Exception:
+            await message.answer("❌ Ошибка формата. Отправь строго так:\n`URL, API_KEY, MODEL`")
+
+async def run_extraction(message: types.Message, user_id: int, char_id: str, card_mode: str, lore_mode: str, kw_method: str, manual_kw: str, llm_config: dict):
     if user_id in user_states:
-        await callback.answer("⏳ Подождите!", show_alert=True)
-        return
-
-    user_states[user_id] = True
-    await callback.message.edit_text("⏳ Скачиваю...")
+        # Очищаем состояние ожидания, ставим статус "занято"
+        user_states[user_id] = {"action": "busy"}
     
+    token = USER_TOKENS[user_id]
+    msg = await message.answer("⏳ Скачиваю... (если это закрытый лор, может занять до 3 минут)")
+
     try:
         res = await asyncio.to_thread(
             extract_all, char_id, BASE_PATH, custom_token=token, 
-            card_mode=card_mode, lore_mode=lore_mode, keyword_method='nlp', manual_keywords='', llm_config=None
+            card_mode=card_mode, lore_mode=lore_mode, 
+            keyword_method=kw_method, manual_keywords=manual_kw, llm_config=llm_config
         )
-        await callback.message.edit_text(f"📦 {res}")
+        await msg.edit_text(f"📦 {res}")
+        
+        # Ищем папку бота и отправляем файлы
         safe_name = res.split('[')[1].split(']')[0] if '[' in res else 'Exported_Bot'
         safe_name = "".join(c for c in safe_name if c.isalnum() or c in (' ', '_', '-')).strip()
-        await send_files(callback.message, os.path.join(BASE_PATH, 'exports', safe_name))
+        await send_files(msg, os.path.join(BASE_PATH, 'exports', safe_name))
     except Exception as e:
-        await callback.message.edit_text(f"❌ Ошибка: {e}")
+        await msg.edit_text(f"❌ Ошибка: {e}")
     finally:
-        del user_states[user_id]
+        if user_id in user_states:
+            del user_states[user_id]
 
 async def send_files(message: types.Message, target_dir: str):
     if not os.path.exists(target_dir): return
