@@ -16,21 +16,16 @@ BASE_PATH = os.path.dirname(os.path.abspath(__file__))
 # =============================================
 
 USER_TOKENS = {}
-user_states = {} # Хранит состояния ожидания ввода (ключи, API)
+user_states = {}
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# --- Заглушка для облачного сервера ---
 app = Flask(__name__)
 @app.route('/')
-def health_check():
-    return "Bot is running!", 200
-
-def run_flask():
-    app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 8080)))
-# --------------------------------------
+def health_check(): return "Bot is running!", 200
+def run_flask(): app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 8080)))
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
@@ -48,7 +43,7 @@ async def cmd_token(message: types.Message):
         await message.answer("❌ Ты не вставила токен. Напиши: `/token eyJhbG...`")
         return
     USER_TOKENS[message.from_user.id] = text
-    await message.answer("✅ Твой токен сохранен! Теперь можешь кидать ссылки на ботов.")
+    await message.answer("✅ Твой токен сохранен!")
 
 @dp.message(F.text.contains("janitorai.com"))
 async def handle_url(message: types.Message):
@@ -112,26 +107,16 @@ async def handle_mode(callback: types.CallbackQuery):
     data = callback.data.split("_")
     card_mode, lore_mode, char_id = data[1], data[2], data[3]
 
-    # Если нужен закрытый лор, спрашиваем, как его вытягивать
     if lore_mode == 'private':
         builder = InlineKeyboardBuilder()
         builder.button(text="✍️ Ручной ввод", callback_data=f"kw_manual_{card_mode}_{char_id}")
         builder.button(text="🤖 Авто (NLP)", callback_data=f"kw_nlp_{card_mode}_{char_id}")
         builder.button(text="🧠 Через LLM (API)", callback_data=f"kw_llm_{card_mode}_{char_id}")
         builder.adjust(1)
-        
-        await callback.message.edit_text(
-            "🔑 **Как будем выбивать закрытый лор?**\n"
-            "• **Ручной** — ты сама напишешь ключи.\n"
-            "• **Авто** — нейросеть сама придумает слова.\n"
-            "• **LLM** — разобьет лор на куски через API.", 
-            reply_markup=builder.as_markup()
-        )
+        await callback.message.edit_text("🔑 **Как будем выбивать закрытый лор?**", reply_markup=builder.as_markup())
     else:
-        # Для открытого лора запускаем сразу
         await run_extraction(callback.message, user_id, char_id, card_mode, lore_mode, 'nlp', '', None)
 
-# Обработка выбора ключей
 @dp.callback_query(F.data.startswith("kw_"))
 async def handle_kw_choice(callback: types.CallbackQuery):
     user_id = callback.from_user.id
@@ -139,36 +124,25 @@ async def handle_kw_choice(callback: types.CallbackQuery):
     method, card_mode, char_id = data[1], data[2], data[3]
 
     if method == 'nlp':
-        # Запускаем сразу с NLP
         await run_extraction(callback.message, user_id, char_id, card_mode, 'private', 'nlp', '', None)
-
     elif method == 'manual':
         user_states[user_id] = {"action": "waiting_kw", "char_id": char_id, "card_mode": card_mode}
-        await callback.message.edit_text("✍️ **Отправь мне ключевые слова через запятую**\n(Например: `Lyle, Vanessa, Boston`)\n\nЖду твое сообщение...")
-
+        await callback.message.edit_text("✍️ **Отправь мне ключевые слова через запятую**\n(Совет: лучше 5-10 самых важных слов, например: `Lyle, Vanessa, Boston`)")
     elif method == 'llm':
         user_states[user_id] = {"action": "waiting_llm", "char_id": char_id, "card_mode": card_mode}
-        await callback.message.edit_text(
-            "🧠 **Отправь настройки API в формате:**\n"
-            "`URL, API_KEY, MODEL`\n\n"
-            "Пример: `https://api.openai.com/v1, sk-xxxx, gpt-4o-mini`\n\nЖду твое сообщение..."
-        )
+        await callback.message.edit_text("🧠 **Отправь настройки API:**\n`URL, API_KEY, MODEL`\nПример: `https://api.openai.com/v1, sk-xxx, gpt-4o-mini`")
 
-# Ловим текстовые сообщения (для ввода ключей или API)
 @dp.message(F.text & ~F.text.contains("janitorai.com"))
 async def handle_text_input(message: types.Message):
     user_id = message.from_user.id
-    if user_id not in user_states:
-        return # Если ничего не ждем, игнорируем
+    if user_id not in user_states: return
 
     state = user_states[user_id]
-    token = USER_TOKENS.get(user_id)
 
     if state["action"] == "waiting_kw":
         manual_kw = message.text.strip()
-        char_id = state["char_id"]
-        card_mode = state["card_mode"]
-        await message.answer(f"✅ Принято! Начинаю выбивать лор по словам: {manual_kw}")
+        char_id, card_mode = state["char_id"], state["card_mode"]
+        await message.answer(f"✅ Принято! Начинаю выбивать лор...")
         await run_extraction(message, user_id, char_id, card_mode, 'private', 'manual', manual_kw, None)
 
     elif state["action"] == "waiting_llm":
@@ -178,20 +152,36 @@ async def handle_text_input(message: types.Message):
             endpoint, api_key, model = parts
             llm_config = {"endpoint": endpoint, "api_key": api_key, "model": model}
             
-            char_id = state["char_id"]
-            card_mode = state["card_mode"]
-            await message.answer("✅ API принято! Начинаю выбивать и разбивать лор...")
+            char_id, card_mode = state["char_id"], state["card_mode"]
+            await message.answer("✅ API принято! Начинаю выбивать лор...")
             await run_extraction(message, user_id, char_id, card_mode, 'private', 'llm', '', llm_config)
         except Exception:
             await message.answer("❌ Ошибка формата. Отправь строго так:\n`URL, API_KEY, MODEL`")
 
+# Имитация индикатора прогресса
+async def progress_updater(message: types.Message):
+    stages = [
+        "⏳ 1/3. Скачиваю карточку...",
+        "⏳ 2/3. Выбиваю закрытый лор (это может занять до 3 минут)...",
+        "⏳ 3/3. Формирую и отправляю файлы..."
+    ]
+    try:
+        for stage in stages:
+            await asyncio.sleep(20) # Ждем 20 секунд перед следующим этапом
+            try: await message.edit_text(stage)
+            except: pass
+    except asyncio.CancelledError:
+        pass
+
 async def run_extraction(message: types.Message, user_id: int, char_id: str, card_mode: str, lore_mode: str, kw_method: str, manual_kw: str, llm_config: dict):
     if user_id in user_states:
-        # Очищаем состояние ожидания, ставим статус "занято"
         user_states[user_id] = {"action": "busy"}
     
     token = USER_TOKENS[user_id]
-    msg = await message.answer("⏳ Скачиваю... (если это закрытый лор, может занять до 3 минут)")
+    msg = await message.answer("⏳ Начинаю...")
+    
+    # Запускаем индикатор
+    progress_task = asyncio.create_task(progress_updater(msg))
 
     try:
         res = await asyncio.to_thread(
@@ -199,28 +189,28 @@ async def run_extraction(message: types.Message, user_id: int, char_id: str, car
             card_mode=card_mode, lore_mode=lore_mode, 
             keyword_method=kw_method, manual_keywords=manual_kw, llm_config=llm_config
         )
+        
+        # Останавливаем индикатор и выводим финальный результат
+        progress_task.cancel()
         await msg.edit_text(f"📦 {res}")
         
-        # Ищем папку бота и отправляем файлы
         safe_name = res.split('[')[1].split(']')[0] if '[' in res else 'Exported_Bot'
         safe_name = "".join(c for c in safe_name if c.isalnum() or c in (' ', '_', '-')).strip()
         await send_files(msg, os.path.join(BASE_PATH, 'exports', safe_name))
     except Exception as e:
+        progress_task.cancel()
         await msg.edit_text(f"❌ Ошибка: {e}")
     finally:
-        if user_id in user_states:
-            del user_states[user_id]
+        if user_id in user_states: del user_states[user_id]
 
 async def send_files(message: types.Message, target_dir: str):
     if not os.path.exists(target_dir): return
     files = []
     for root, _, filenames in os.walk(target_dir):
         for f in filenames:
-            if f.endswith('.json') or f.endswith('.png'):
-                files.append(os.path.join(root, f))
+            if f.endswith('.json') or f.endswith('.png'): files.append(os.path.join(root, f))
     files.sort(key=os.path.getmtime, reverse=True)
-    for f in files[:2]:
-        await message.answer_document(FSInputFile(f))
+    for f in files[:2]: await message.answer_document(FSInputFile(f))
 
 if __name__ == '__main__':
     threading.Thread(target=run_flask, daemon=True).start()
