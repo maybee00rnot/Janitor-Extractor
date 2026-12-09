@@ -1,0 +1,6 @@
+flask
+requests
+pillow
+curl_cffi
+cryptography
+aiogram
