@@ -11,13 +11,13 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from core.extractor import extract_all, extract_script_direct, extract_lore_from_existing_chat
 
 # ================= НАСТРОЙКИ =================
-# Берем токен и ID из переменных окружения Render
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 BASE_PATH = os.path.dirname(os.path.abspath(__file__))
 # =============================================
 
-GLOBAL_TOKEN = ""
+# Хранилище токенов пользователей (в памяти)
+# ВНИМАНИЕ: При перезагрузке сервера Render они слетят!
+USER_TOKENS = {}
 user_states = {}
 
 logging.basicConfig(level=logging.INFO)
@@ -36,59 +36,81 @@ def run_flask():
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    await message.answer("👋 Привет! Я бот для скачивания карточек с JanitorAI.\nКидай ссылку на бота, лорбук или чат!")
+    await message.answer(
+        "👋 Привет! Я бот для скачивания карточек и лорбуков с JanitorAI.\n\n"
+        "🔑 **Шаг 1:** Отправь мне свой токен командой:\n"
+        "`/token твой_токен_от_janitor`\n\n"
+        "🔗 **Шаг 2:** Просто кинь мне ссылку на бота, лорбук или чат!\n\n"
+        "❓ Если не знаешь, где взять токен, напиши `/help`."
+    )
 
-@dp.message(Command("set_token"))
-async def cmd_set_token(message: types.Message):
-    global GLOBAL_TOKEN
-    if message.from_user.id != ADMIN_ID:
+@dp.message(Command("help"))
+async def cmd_help(message: types.Message):
+    await message.answer(
+        "🔍 **Как получить токен JanitorAI:**\n"
+        "1. Зайди на janitorai.com с компьютера.\n"
+        "2. Нажми `F12` (откроются инструменты разработчика).\n"
+        "3. Перейди во вкладку `Network` (Сеть), выбери `Fetch/XHR` и обнови страницу (F5).\n"
+        "4. Кликни на любой запрос (например, `auth` или `profiles`).\n"
+        "5. Справа найди раздел `Request Headers` (Заголовки запроса).\n"
+        "6. Найди строку `Authorization: Bearer ...` и скопируй всё, что идет ПОСЛЕ слова `Bearer `.\n"
+        "7. Отправь мне этот длинный текст командой: `/token скопированный_токен`\n\n"
+        "*(Если ты пользуешься моим десктопным приложением, просто нажми там кнопку «Токен из браузера», скопируй его и пришли сюда).*"
+    )
+
+@dp.message(Command("token"))
+async def cmd_token(message: types.Message):
+    text = message.text.replace("/token", "").strip()
+    if not text:
+        await message.answer("❌ Ты не вставила токен. Напиши: `/token eyJhbG...`")
         return
-    text = message.text.replace("/set_token", "").strip()
-    if text:
-        GLOBAL_TOKEN = text
-        await message.answer("✅ Токен обновлен!")
+    
+    # Сохраняем токен конкретно для этого пользователя
+    USER_TOKENS[message.from_user.id] = text
+    await message.answer("✅ Твой токен сохранен! Теперь можешь кидать ссылки на ботов.")
 
 @dp.message(F.text.contains("janitorai.com"))
 async def handle_url(message: types.Message):
-    global GLOBAL_TOKEN
-    if not GLOBAL_TOKEN:
-        await message.answer("⚠️ Админ еще не обновил токен.")
+    user_id = message.from_user.id
+    if user_id not in USER_TOKENS:
+        await message.answer("⚠️ Сначала отправь мне свой токен командой `/token твой_токен` (или напиши `/help`, чтобы узнать как его получить).")
         return
-    if message.from_user.id in user_states:
+    if user_id in user_states:
         await message.answer("⏳ Вы уже скачиваете файл. Подождите.")
         return
 
     url = message.text
+    token = USER_TOKENS[user_id] # Берем токен именно этого пользователя
 
     # 1. Лорбук по ссылке
     if "/scripts/" in url:
         m = re.search(r'/scripts/([0-9a-fA-F\-]{36})', url)
         if m:
-            user_states[message.from_user.id] = True
+            user_states[user_id] = True
             msg = await message.answer("⏳ Скачиваю открытый лорбук...")
             try:
-                res = await asyncio.to_thread(extract_script_direct, m.group(1), BASE_PATH, GLOBAL_TOKEN)
+                res = await asyncio.to_thread(extract_script_direct, m.group(1), BASE_PATH, token)
                 await msg.edit_text(f"📦 {res}")
                 await send_files(message, os.path.join(BASE_PATH, 'exports', 'Standalone_Scripts'))
             except Exception as e:
                 await msg.edit_text(f"❌ Ошибка: {e}")
             finally:
-                del user_states[message.from_user.id]
+                del user_states[user_id]
 
     # 2. Лор из чата
     elif "/chats/" in url:
         m = re.search(r'/chats/(\d+)', url)
         if m:
-            user_states[message.from_user.id] = True
+            user_states[user_id] = True
             msg = await message.answer("⏳ Вытягиваю лор из чата (около 3 минут)...")
             try:
-                res = await asyncio.to_thread(extract_lore_from_existing_chat, m.group(1), BASE_PATH, GLOBAL_TOKEN)
+                res = await asyncio.to_thread(extract_lore_from_existing_chat, m.group(1), BASE_PATH, token)
                 await msg.edit_text(f"📦 {res}")
                 await send_files(message, os.path.join(BASE_PATH, 'exports', f"Chat_Lore_{m.group(1)[:8]}"))
             except Exception as e:
                 await msg.edit_text(f"❌ Ошибка: {e}")
             finally:
-                del user_states[message.from_user.id]
+                del user_states[user_id]
 
     # 3. Карточка персонажа
     else:
@@ -108,10 +130,14 @@ async def handle_url(message: types.Message):
 
 @dp.callback_query(F.data.startswith("mode_"))
 async def handle_mode(callback: types.CallbackQuery):
-    global GLOBAL_TOKEN
+    user_id = callback.from_user.id
+    if user_id not in USER_TOKENS:
+        await callback.answer("Сначала отправь токен!", show_alert=True)
+        return
+
     data = callback.data.split("_")
     card_mode, lore_mode, char_id = data[1], data[2], data[3]
-    user_id = callback.from_user.id
+    token = USER_TOKENS[user_id]
 
     if user_id in user_states:
         await callback.answer("⏳ Подождите!", show_alert=True)
@@ -122,7 +148,7 @@ async def handle_mode(callback: types.CallbackQuery):
     
     try:
         res = await asyncio.to_thread(
-            extract_all, char_id, BASE_PATH, custom_token=GLOBAL_TOKEN, 
+            extract_all, char_id, BASE_PATH, custom_token=token, 
             card_mode=card_mode, lore_mode=lore_mode, keyword_method='nlp', manual_keywords='', llm_config=None
         )
         await callback.message.edit_text(f"📦 {res}")
@@ -146,8 +172,6 @@ async def send_files(message: types.Message, target_dir: str):
         await message.answer_document(FSInputFile(f))
 
 if __name__ == '__main__':
-    # Запускаем Flask в фоне (нужно для Render)
     threading.Thread(target=run_flask, daemon=True).start()
-    # Запускаем бота
     print("Бот запущен!")
     dp.run_polling(bot)
