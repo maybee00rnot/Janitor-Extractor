@@ -144,7 +144,7 @@ def _fetch_private_card(char_id, headers, base_path):
     headers['Content-Type'] = 'application/json'
     headers['Referer'] = f'https://janitorai.com/characters/{char_id}'
     
-        r_create = cffi_requests.post("https://janitorai.com/hampter/chats", headers=headers, json={"character_id": char_id}, impersonate="chrome")
+    r_create = cffi_requests.post("https://janitorai.com/hampter/chats", headers=headers, json={"character_id": char_id}, impersonate="chrome")
     if r_create.status_code not in (200, 201):
         return None, f"Ошибка создания чата (код {r_create.status_code})."
     
@@ -159,7 +159,7 @@ def _fetch_private_card(char_id, headers, base_path):
     
     full_chat = _safe_json(r_fetch, "Получение истории чата (карточка)")
     if not full_chat: return None, "Ошибка парсинга истории чата (карточка)."
-
+        
     chat_obj = full_chat.get('chat', {})
     msgs = full_chat.get('chatMessages', [])
     profiles = full_chat.get('personas', [])
